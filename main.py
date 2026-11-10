@@ -29,7 +29,7 @@ async def login_endpoint(creds: LoginRequest):
     else:
         raise HTTPException(status_code=401, detail="Wrong Username or Password")
 
-PROMPT_PATH = Path("prompts/system_prompt.txt")
+PROMPT_PATH = Path("txt/system_prompt.txt")
 
 def load_system_prompt() -> str:
     return PROMPT_PATH.read_text(encoding="utf-8") if PROMPT_PATH.exists() else "Rules missing!"
