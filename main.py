@@ -1,5 +1,6 @@
+import time
 import jwt
-from fastapi import FastAPI, Depends, HTTPException
+from fastapi import FastAPI, Depends, HTTPException, BackgroundTasks
 from pydantic import BaseModel
 from pathlib import Path
 
@@ -8,6 +9,7 @@ from services.rbac import verify_hierarchical_permission
 from services.guardrails import check_semantic_boundaries
 from services.llm import get_gemini_response
 from services.memory import get_chat_history, append_to_history
+from services.audit import log_interaction_background # <--- NEW IMPORT
 from dependencies.auth import get_current_user, SECRET_KEY, ALGORITHM
 
 app = FastAPI(title="CampusOps Gateway", version="0.2.0")
@@ -37,8 +39,10 @@ def load_system_prompt() -> str:
 @app.post("/api/v1/chat", response_model=ChatResponse)
 async def chat_endpoint(
     payload: ChatRequest, 
+    background_tasks: BackgroundTasks, # <--- INJECT BACKGROUND TASKS
     current_user: dict = Depends(get_current_user)
 ):
+    start_time = time.time()
     user_id = current_user["user_id"]
     user_level = current_user["level"]
     
@@ -66,6 +70,18 @@ async def chat_endpoint(
     
     # 6. Save State asynchronously to Redis
     append_to_history(payload.session_id, payload.message, ai_reply)
+    
+    process_time_ms = (time.time() - start_time) * 1000
+    
+    # 7. Add Audit Logging to Background Queue (Executes AFTER returning response)
+    background_tasks.add_task(
+        log_interaction_background,
+        user_id=user_id,
+        access_level=user_level,
+        user_message=payload.message,
+        ai_response=ai_reply,
+        process_time_ms=process_time_ms
+    )
     
     return ChatResponse(
         session_id=payload.session_id,
