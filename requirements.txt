@@ -4,3 +4,4 @@ pydantic
 PyJWT
 google-generativeai
 python-dotenv
+redis
