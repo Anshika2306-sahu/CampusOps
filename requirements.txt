@@ -2,6 +2,7 @@ fastapi
 uvicorn
 pydantic
 PyJWT
+google-genai
 google-generativeai
 python-dotenv
 redis

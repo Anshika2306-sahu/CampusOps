@@ -8,7 +8,7 @@ from models.identity import ChatRequest, ChatResponse, AccessLevel
 from services.rbac import verify_hierarchical_permission
 from services.guardrails import check_semantic_boundaries
 from services.llm import get_gemini_response
-from services.memory import get_chat_history, append_to_history
+from services.memory import get_chat_history, append_to_history, update_facts_background
 from services.audit import log_interaction_background # <--- NEW IMPORT
 from dependencies.auth import get_current_user, SECRET_KEY, ALGORITHM
 
@@ -81,6 +81,14 @@ async def chat_endpoint(
         user_message=payload.message,
         ai_response=ai_reply,
         process_time_ms=process_time_ms
+    )
+    
+    # 8. Asynchronously Extract and Update Domain Facts Scratchpad
+    background_tasks.add_task(
+        update_facts_background,
+        session_id=payload.session_id,
+        user_message=payload.message,
+        ai_response=ai_reply
     )
     
     return ChatResponse(

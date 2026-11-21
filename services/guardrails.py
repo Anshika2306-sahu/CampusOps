@@ -3,7 +3,7 @@ import re
 
 # Banned keywords list to prevent prompt injection and out-of-bounds requests
 BANNED_KEYWORDS = [
-    r"\b(write code|python|c\+\+|java|html)\b",
+    r"\b(write code)\b",
     r"\b(recipe|cooking|cook|food)\b",
     r"\b(movie|song|joke|weather|tv show|netflix|entertainment|review)\b",
     r"\b(politics|election|bjp|congress|modi|rahul|vote)\b",
