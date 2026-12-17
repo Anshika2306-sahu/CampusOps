@@ -27,6 +27,7 @@ try:
     from models.identity import ChatRequest
     from services.rbac import verify_hierarchical_permission
     from services.guardrails import run_inbound_security_pipeline
+    from services.security import presidio_vault
     from services.memory import (
         get_chat_history,
         append_to_history,
@@ -41,6 +42,7 @@ except ImportError:
     from campusops.models.identity import ChatRequest
     from campusops.services.rbac import verify_hierarchical_permission
     from campusops.services.guardrails import run_inbound_security_pipeline
+    from campusops.services.security import presidio_vault
     from campusops.services.memory import (
         get_chat_history,
         append_to_history,
@@ -270,6 +272,12 @@ async def chat_stream_endpoint(
         user_level=user_level,
     )
     clean_message = security_result.normalized.canonical
+    redaction = presidio_vault.redact(
+        clean_message,
+        session_id=payload.session_id,
+        user_id=user_id,
+    )
+    masked_message = redaction.masked_text
 
     async def event_generator() -> AsyncGenerator[str, None]:
         citations_count = 0
@@ -296,7 +304,7 @@ async def chat_stream_endpoint(
 
             chat_history = get_chat_history(payload.session_id)
             retrieved_chunks = vector_store.hybrid_search(
-                query=clean_message,
+                query=masked_message,
                 user_level=user_level,
                 top_k=3,
             )
@@ -319,7 +327,7 @@ async def chat_stream_endpoint(
             # 3. Optional FastMCP ERP Tool Call
             erp_tool_block = ""
             erp_result = await _maybe_run_erp_tool(
-                clean_message,
+                masked_message,
                 student_id=user_id,
                 user_level=user_level,
             )
@@ -341,7 +349,7 @@ async def chat_stream_endpoint(
                 )
 
             # 4. Optional HITL Approval Interrupt Event
-            hitl = _detect_hitl_action(clean_message)
+            hitl = _detect_hitl_action(masked_message)
             if hitl is not None:
                 action_name, approver_role = hitl
                 yield format_sse(
@@ -373,14 +381,21 @@ async def chat_stream_endpoint(
                 f"{rag_context}"
                 f"{erp_tool_block}"
                 f"{chat_history}\n"
-                f"[CURRENT USER INPUT START]\n{clean_message}\n[CURRENT USER INPUT END]"
+                f"[CURRENT USER INPUT START]\n{masked_message}\n[CURRENT USER INPUT END]"
             )
 
             ai_reply = await get_gemini_response(prompt)
             if ai_reply.startswith("AI Generation Error:"):
                 ai_reply = _build_offline_fallback_reply(erp_result, retrieved_chunks, erp_info)
 
-            async for chunk_text in _stream_text_chunks(ai_reply):
+            stream_reply = presidio_vault.deanonymize(
+                ai_reply,
+                session_id=payload.session_id,
+                user_id=user_id,
+                mask_high_risk=True,
+            )
+
+            async for chunk_text in _stream_text_chunks(stream_reply):
                 if await request.is_disconnected():
                     return
                 yield format_sse(
@@ -397,7 +412,7 @@ async def chat_stream_endpoint(
                     message="Saving conversation trace and audit ledger...",
                 ),
             )
-            append_to_history(payload.session_id, clean_message, ai_reply)
+            append_to_history(payload.session_id, masked_message, ai_reply)
             process_time_ms = round((time.time() - start_time) * 1000, 2)
 
             background_tasks.add_task(
@@ -405,21 +420,21 @@ async def chat_stream_endpoint(
                 session_id=payload.session_id,
                 trace_id=trace_id,
                 user_id=user_id,
-                user_message=payload.message,
+                user_message=masked_message,
                 ai_response=ai_reply,
             )
             background_tasks.add_task(
                 log_interaction_background,
                 user_id=user_id,
                 access_level=user_level,
-                user_message=payload.message,
+                user_message=masked_message,
                 ai_response=ai_reply,
                 process_time_ms=process_time_ms,
             )
             background_tasks.add_task(
                 update_facts_background,
                 session_id=payload.session_id,
-                user_message=payload.message,
+                user_message=masked_message,
                 ai_response=ai_reply,
             )
 

@@ -23,7 +23,7 @@ try:
     from services.memory import get_chat_history, append_to_history, update_facts_background
     from services.audit import log_interaction_background
     from services.events.event_store import append_chat_turn_to_cold_storage
-    from services.security import verify_password
+    from services.security import presidio_vault, verify_password
     from services.seed_db import seed_initial_users_and_roles
     from services.rag.vector_store import vector_store, format_rag_context
     from services.rag.seed_documents import seed_knowledge_base
@@ -42,7 +42,7 @@ except ImportError:
     from campusops.services.memory import get_chat_history, append_to_history, update_facts_background
     from campusops.services.audit import log_interaction_background
     from campusops.services.events.event_store import append_chat_turn_to_cold_storage
-    from campusops.services.security import verify_password
+    from campusops.services.security import presidio_vault, verify_password
     from campusops.services.seed_db import seed_initial_users_and_roles
     from campusops.services.rag.vector_store import vector_store, format_rag_context
     from campusops.services.rag.seed_documents import seed_knowledge_base
@@ -250,19 +250,25 @@ async def chat_endpoint(
         user_level=user_level,
     )
     clean_message = security_result.normalized.canonical
+    redaction = presidio_vault.redact(
+        clean_message,
+        session_id=payload.session_id,
+        user_id=user_id,
+    )
+    masked_message = redaction.masked_text
 
     # 2. Retrieve Distributed Context (Redis Hot Cache -> Cold Storage Fallback)
     chat_history = get_chat_history(payload.session_id)
 
     # 3. RBAC-Filtered Hybrid RAG Retrieval (Dense Cosine + Sparse BM25 + RRF k=60)
     retrieved_chunks = vector_store.hybrid_search(
-        query=clean_message,
+        query=masked_message,
         user_level=user_level,
         top_k=3,
     )
     rag_context = format_rag_context(retrieved_chunks)
 
-    # 4. Construct Enterprise Prompt & Call LLM
+    # 4. Construct Enterprise Prompt & Call LLM (LLM never sees raw PII)
     system_instructions = load_system_prompt()
     role_bounded_prompt = (
         f"{system_instructions}\n\n"
@@ -273,47 +279,54 @@ async def chat_endpoint(
         f"Verified ID: {user_id} | Verified Level: {user_level}\n\n"
         f"{rag_context}"
         f"{chat_history}\n"
-        f"[CURRENT USER INPUT START]\n{clean_message}\n[CURRENT USER INPUT END]"
+        f"[CURRENT USER INPUT START]\n{masked_message}\n[CURRENT USER INPUT END]"
     )
 
     ai_reply = await get_gemini_response(role_bounded_prompt)
 
-    # 5. Update Hot Memory (Redis)
-    append_to_history(payload.session_id, clean_message, ai_reply)
+    # 5. Update Hot Memory (Redis) with masked content only
+    append_to_history(payload.session_id, masked_message, ai_reply)
 
     process_time_ms = (time.time() - start_time) * 1000
 
-    # 6. Non-blocking Cold Storage Event Ledger (SHA-256 chain)
+    # 6. Non-blocking Cold Storage Event Ledger (SHA-256 chain) - masked PII only
     background_tasks.add_task(
         append_chat_turn_to_cold_storage,
         session_id=payload.session_id,
         trace_id=trace_id,
         user_id=user_id,
-        user_message=payload.message,
+        user_message=masked_message,
         ai_response=ai_reply,
     )
 
-    # 7. Audit Logging (Background)
+    # 7. Audit Logging (Background) - masked PII only
     background_tasks.add_task(
         log_interaction_background,
         user_id=user_id,
         access_level=user_level,
-        user_message=payload.message,
+        user_message=masked_message,
         ai_response=ai_reply,
         process_time_ms=process_time_ms,
     )
 
-    # 8. Asynchronously Extract and Update Domain Facts Scratchpad
+    # 8. Asynchronously Extract and Update Domain Facts Scratchpad - masked PII only
     background_tasks.add_task(
         update_facts_background,
         session_id=payload.session_id,
-        user_message=payload.message,
+        user_message=masked_message,
         ai_response=ai_reply,
+    )
+
+    user_reply = presidio_vault.deanonymize(
+        ai_reply,
+        session_id=payload.session_id,
+        user_id=user_id,
+        mask_high_risk=True,
     )
 
     return ChatResponse(
         session_id=payload.session_id,
         user_id=user_id,
         access_level=user_level,
-        reply=ai_reply,
+        reply=user_reply,
     )
