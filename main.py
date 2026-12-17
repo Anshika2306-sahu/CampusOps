@@ -23,7 +23,12 @@ try:
     from services.memory import get_chat_history, append_to_history, update_facts_background
     from services.audit import log_interaction_background
     from services.events.event_store import append_chat_turn_to_cold_storage
-    from services.security import presidio_vault, verify_password
+    from services.security import (
+        canary_engine,
+        presidio_vault,
+        scan_document_for_indirect_injection,
+        verify_password,
+    )
     from services.seed_db import seed_initial_users_and_roles
     from services.rag.vector_store import vector_store, format_rag_context
     from services.rag.seed_documents import seed_knowledge_base
@@ -42,7 +47,12 @@ except ImportError:
     from campusops.services.memory import get_chat_history, append_to_history, update_facts_background
     from campusops.services.audit import log_interaction_background
     from campusops.services.events.event_store import append_chat_turn_to_cold_storage
-    from campusops.services.security import presidio_vault, verify_password
+    from campusops.services.security import (
+        canary_engine,
+        presidio_vault,
+        scan_document_for_indirect_injection,
+        verify_password,
+    )
     from campusops.services.seed_db import seed_initial_users_and_roles
     from campusops.services.rag.vector_store import vector_store, format_rag_context
     from campusops.services.rag.seed_documents import seed_knowledge_base
@@ -191,7 +201,18 @@ def upload_document_endpoint(
         raise HTTPException(status_code=400, detail=f"Failed to parse document: {exc}")
 
     if not extracted_text.strip():
+        saved_path.unlink(missing_ok=True)
         raise HTTPException(status_code=400, detail="Could not extract any readable text from the document.")
+
+    # 4b. Indirect Prompt Injection Scan before indexing into RAG Vector DB
+    try:
+        scan_document_for_indirect_injection(
+            extracted_text,
+            filename=file.filename or safe_filename,
+        )
+    except HTTPException:
+        saved_path.unlink(missing_ok=True)
+        raise
 
     # 5. Clean update: delete old chunks if doc_id already exists in vector DB
     doc_id = f"DOC-{re.sub(r'[^a-zA-Z0-9]+', '-', title).strip('-').upper()}"
@@ -242,8 +263,9 @@ async def chat_endpoint(
     user_id = current_user["user_id"]
     user_level = current_user["level"]
 
-    # 1. Access Control (RBAC) & Step 9 Inbound Security Pipeline (Normalize -> Regex -> Semantic -> UEBA)
+    # 1. Access Control (RBAC), Session Lockout & Step 9 Inbound Security Pipeline
     verify_hierarchical_permission(user_level, payload.requested_action)
+    canary_engine.assert_session_not_locked(payload.session_id, user_id=user_id)
     security_result = check_semantic_boundaries(
         payload.message,
         user_id=user_id,
@@ -266,11 +288,17 @@ async def chat_endpoint(
         user_level=user_level,
         top_k=3,
     )
-    rag_context = format_rag_context(retrieved_chunks)
+    rag_context = canary_engine.wrap_untrusted_rag_context(
+        format_rag_context(retrieved_chunks),
+        session_id=payload.session_id,
+        user_id=user_id,
+    )
 
-    # 4. Construct Enterprise Prompt & Call LLM (LLM never sees raw PII)
+    # 4. Construct Enterprise Prompt (with Cryptographic Canary Header) & Call LLM
+    security_header = canary_engine.build_security_header(payload.session_id, user_id=user_id)
     system_instructions = load_system_prompt()
     role_bounded_prompt = (
+        f"{security_header}\n\n"
         f"{system_instructions}\n\n"
         f"[GROUNDING RULE]\n"
         f"Answer strictly using the verified university policies provided below when relevant, "
@@ -283,6 +311,7 @@ async def chat_endpoint(
     )
 
     ai_reply = await get_gemini_response(role_bounded_prompt)
+    canary_engine.scan_text_or_raise(ai_reply, session_id=payload.session_id, user_id=user_id)
 
     # 5. Update Hot Memory (Redis) with masked content only
     append_to_history(payload.session_id, masked_message, ai_reply)

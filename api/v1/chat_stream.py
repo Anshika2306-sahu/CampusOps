@@ -27,7 +27,7 @@ try:
     from models.identity import ChatRequest
     from services.rbac import verify_hierarchical_permission
     from services.guardrails import run_inbound_security_pipeline
-    from services.security import presidio_vault
+    from services.security import CanaryBreachError, canary_engine, presidio_vault
     from services.memory import (
         get_chat_history,
         append_to_history,
@@ -42,7 +42,7 @@ except ImportError:
     from campusops.models.identity import ChatRequest
     from campusops.services.rbac import verify_hierarchical_permission
     from campusops.services.guardrails import run_inbound_security_pipeline
-    from campusops.services.security import presidio_vault
+    from campusops.services.security import CanaryBreachError, canary_engine, presidio_vault
     from campusops.services.memory import (
         get_chat_history,
         append_to_history,
@@ -264,8 +264,9 @@ async def chat_stream_endpoint(
     user_level = current_user["level"]
     erp_info = get_erp_public_info()
 
-    # Deterministic pre-stream gates (raise standard HTTP 403/400/429 before opening SSE stream)
+    # Deterministic pre-stream gates (raise standard HTTP 403/400/423/429 before opening SSE stream)
     verify_hierarchical_permission(user_level, payload.requested_action)
+    canary_engine.assert_session_not_locked(payload.session_id, user_id=user_id)
     security_result = run_inbound_security_pipeline(
         payload.message,
         user_id=user_id,
@@ -308,7 +309,11 @@ async def chat_stream_endpoint(
                 user_level=user_level,
                 top_k=3,
             )
-            rag_context = format_rag_context(retrieved_chunks)
+            rag_context = canary_engine.wrap_untrusted_rag_context(
+                format_rag_context(retrieved_chunks),
+                session_id=payload.session_id,
+                user_id=user_id,
+            )
 
             # 2. Citations
             for chunk in retrieved_chunks:
@@ -326,6 +331,11 @@ async def chat_stream_endpoint(
 
             # 3. Optional FastMCP ERP Tool Call
             erp_tool_block = ""
+            canary_engine.scan_tool_args_or_raise(
+                {"message": masked_message, "student_id": user_id},
+                session_id=payload.session_id,
+                user_id=user_id,
+            )
             erp_result = await _maybe_run_erp_tool(
                 masked_message,
                 student_id=user_id,
@@ -371,8 +381,13 @@ async def chat_stream_endpoint(
                 ),
             )
 
+            security_header = canary_engine.build_security_header(
+                payload.session_id,
+                user_id=user_id,
+            )
             system_instructions = _load_system_prompt()
             prompt = (
+                f"{security_header}\n\n"
                 f"{system_instructions}\n\n"
                 "[GROUNDING RULE]\n"
                 "Answer strictly using the verified university policies and ERP tool output below. "
@@ -395,7 +410,11 @@ async def chat_stream_endpoint(
                 mask_high_risk=True,
             )
 
-            async for chunk_text in _stream_text_chunks(stream_reply):
+            async for chunk_text in canary_engine.scan_stream(
+                _stream_text_chunks(stream_reply),
+                session_id=payload.session_id,
+                user_id=user_id,
+            ):
                 if await request.is_disconnected():
                     return
                 yield format_sse(
@@ -447,6 +466,29 @@ async def chat_stream_endpoint(
                     latency_ms=process_time_ms,
                     citations_count=citations_count,
                     approx_output_tokens=len(ai_reply.split()),
+                ),
+            )
+        except CanaryBreachError as exc:
+            process_time_ms = round((time.time() - start_time) * 1000, 2)
+            yield format_sse(
+                "error",
+                ErrorEventPayload(
+                    error_code="CANARY_BREACH_DETECTED",
+                    message=(
+                        "Security Block: Instruction boundary breach detected "
+                        f"({exc.reason}). Stream severed and session locked."
+                    ),
+                    erp_website=str(erp_info["website_name"]),
+                ),
+            )
+            yield format_sse(
+                "done",
+                DoneEventPayload(
+                    trace_id=trace_id,
+                    session_id=payload.session_id,
+                    latency_ms=process_time_ms,
+                    citations_count=citations_count,
+                    approx_output_tokens=token_index,
                 ),
             )
         except Exception as exc:
