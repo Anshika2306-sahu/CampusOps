@@ -6,6 +6,7 @@ from typing import Generator
 
 import jwt
 from fastapi import FastAPI, Depends, HTTPException, BackgroundTasks, status, UploadFile, File, Form
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session, joinedload
 
@@ -69,7 +70,37 @@ try:
 except ImportError:
     from campusops.api.v1.chat_stream import router as chat_stream_router
 
+try:
+    from mcp_servers.student_erp.service import get_erp_public_info
+except ImportError:
+    import sys as _sys
+    _root_dir = Path(__file__).resolve().parent.parent
+    if str(_root_dir) not in _sys.path:
+        _sys.path.insert(0, str(_root_dir))
+    from mcp_servers.student_erp.service import get_erp_public_info
+
 app.include_router(chat_stream_router)
+
+
+@app.get("/", response_class=HTMLResponse)
+def root_console_ui():
+    """
+    Lightweight Step 8 Console UI so the dummy ERP website (e.g. acad.in)
+    and live SSE chat stream are visible on screen without crashing.
+    """
+    html_path = Path(__file__).resolve().parent / "static" / "index.html"
+    if html_path.exists():
+        return HTMLResponse(content=html_path.read_text(encoding="utf-8"))
+    info = get_erp_public_info()
+    return HTMLResponse(
+        content=f"<h1>CampusOps</h1><p>ERP Website: {info['website_name']} ({info['website_status']})</p>"
+    )
+
+
+@app.get("/api/v1/erp/status")
+def erp_public_status():
+    """Returns non-secret dummy/live ERP website metadata for UI visibility."""
+    return get_erp_public_info()
 
 
 class LoginRequest(BaseModel):
@@ -211,16 +242,21 @@ async def chat_endpoint(
     user_id = current_user["user_id"]
     user_level = current_user["level"]
 
-    # 1. Access Control (RBAC) & Semantic Guardrails
+    # 1. Access Control (RBAC) & Step 9 Inbound Security Pipeline (Normalize -> Regex -> Semantic -> UEBA)
     verify_hierarchical_permission(user_level, payload.requested_action)
-    check_semantic_boundaries(payload.message)
+    security_result = check_semantic_boundaries(
+        payload.message,
+        user_id=user_id,
+        user_level=user_level,
+    )
+    clean_message = security_result.normalized.canonical
 
     # 2. Retrieve Distributed Context (Redis Hot Cache -> Cold Storage Fallback)
     chat_history = get_chat_history(payload.session_id)
 
     # 3. RBAC-Filtered Hybrid RAG Retrieval (Dense Cosine + Sparse BM25 + RRF k=60)
     retrieved_chunks = vector_store.hybrid_search(
-        query=payload.message,
+        query=clean_message,
         user_level=user_level,
         top_k=3,
     )
@@ -237,13 +273,13 @@ async def chat_endpoint(
         f"Verified ID: {user_id} | Verified Level: {user_level}\n\n"
         f"{rag_context}"
         f"{chat_history}\n"
-        f"[CURRENT USER INPUT START]\n{payload.message}\n[CURRENT USER INPUT END]"
+        f"[CURRENT USER INPUT START]\n{clean_message}\n[CURRENT USER INPUT END]"
     )
 
     ai_reply = await get_gemini_response(role_bounded_prompt)
 
     # 5. Update Hot Memory (Redis)
-    append_to_history(payload.session_id, payload.message, ai_reply)
+    append_to_history(payload.session_id, clean_message, ai_reply)
 
     process_time_ms = (time.time() - start_time) * 1000
 

@@ -1,0 +1,233 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CampusOps — Step 8 SSE &amp; FastMCP Console</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --card: #1e293b;
+      --border: #334155;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --warn-bg: #451a03;
+      --warn-border: #f59e0b;
+      --warn-text: #fde68a;
+      --ok: #34d399;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      padding: 24px;
+    }
+    .container { max-width: 900px; margin: 0 auto; display: grid; gap: 16px; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px 20px;
+    }
+    .banner {
+      background: var(--warn-bg);
+      border: 1px solid var(--warn-border);
+      color: var(--warn-text);
+      border-radius: 10px;
+      padding: 12px 16px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .badge {
+      background: rgba(245, 158, 11, 0.2);
+      border: 1px solid var(--warn-border);
+      padding: 3px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+    }
+    h1 { margin: 0 0 6px; font-size: 20px; }
+    p { margin: 0; color: var(--muted); font-size: 14px; }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+    input, button {
+      background: #0f172a;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+      font-size: 14px;
+    }
+    input { flex: 1; min-width: 160px; }
+    button {
+      background: var(--accent);
+      color: #0f172a;
+      font-weight: 600;
+      cursor: pointer;
+      border: none;
+    }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    .log {
+      background: #020617;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px;
+      min-height: 180px;
+      max-height: 360px;
+      overflow-y: auto;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 13px;
+      white-space: pre-wrap;
+      line-height: 1.5;
+    }
+    .pill { color: var(--ok); font-size: 12px; margin-top: 8px; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="card">
+      <h1>CampusOps — Step 8 Console (SSE + FastMCP)</h1>
+      <p>Live SSE streaming &amp; ERP MCP integration status.</p>
+    </div>
+
+    <!-- NOTE: DUMMY WEBSITE VISIBILITY BANNER (does not crash when site is offline) -->
+    <div class="banner" id="erp-banner">
+      <div>
+        <strong>Connected ERP Website:</strong> <span id="erp-site">acad.in</span>
+        <div id="erp-notice" style="font-size:12px; margin-top:4px;">
+          Loading ERP website status...
+        </div>
+      </div>
+      <span class="badge" id="erp-badge">DUMMY / NOT FUNCTIONING</span>
+    </div>
+
+    <div class="card">
+      <strong>1. Login (JWT Auth)</strong>
+      <div class="row">
+        <input id="username" value="student" placeholder="username (student / hod)" />
+        <input id="password" type="password" value="std123" placeholder="password" />
+        <button id="login-btn" onclick="login()">Login</button>
+      </div>
+      <div class="pill" id="auth-status">Not logged in yet</div>
+    </div>
+
+    <div class="card">
+      <strong>2. Stream Chat (SSE)</strong>
+      <div class="row">
+        <input id="message" value="What is my attendance?" placeholder="Ask about attendance, grades, fees, or policies..." />
+        <button id="send-btn" onclick="sendStream()">Send Stream</button>
+      </div>
+      <div class="row" style="margin-top:8px;">
+        <small style="color:var(--muted);">Live SSE Output:</small>
+      </div>
+      <div class="log" id="stream-log">Waiting for query...</div>
+    </div>
+  </div>
+
+  <script>
+    let jwtToken = "";
+
+    async function loadErpStatus() {
+      try {
+        const res = await fetch("/api/v1/erp/status");
+        const data = await res.json();
+        document.getElementById("erp-site").textContent = `${data.website_name} (${data.base_url})`;
+        document.getElementById("erp-badge").textContent = data.website_status || "DUMMY_NOT_FUNCTIONING";
+        document.getElementById("erp-notice").textContent = data.notice;
+      } catch (err) {
+        // Never crash UI even if status endpoint is unreachable
+        document.getElementById("erp-site").textContent = "acad.in";
+        document.getElementById("erp-badge").textContent = "NOT FUNCTIONING";
+        document.getElementById("erp-notice").textContent = "External website is currently not functioning (safe display mode).";
+      }
+    }
+
+    async function login() {
+      const username = document.getElementById("username").value.trim();
+      const password = document.getElementById("password").value;
+      const statusEl = document.getElementById("auth-status");
+      try {
+        const res = await fetch("/api/v1/login", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ username, password }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          statusEl.textContent = "Login failed: " + (data.detail || res.status);
+          return;
+        }
+        jwtToken = data.access_token;
+        statusEl.textContent = `Logged in as '${username}' (JWT ready)`;
+      } catch (err) {
+        statusEl.textContent = "Login error: " + err.message;
+      }
+    }
+
+    async function sendStream() {
+      const log = document.getElementById("stream-log");
+      if (!jwtToken) {
+        log.textContent = "Please login first (click Login above).";
+        return;
+      }
+      const message = document.getElementById("message").value.trim();
+      if (!message) return;
+
+      log.textContent = "";
+      try {
+        const res = await fetch("/api/v1/chat/stream", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "Authorization": "Bearer " + jwtToken,
+          },
+          body: JSON.stringify({
+            session_id: "web-demo-session",
+            requested_action: "view_own_grades",
+            message,
+          }),
+        });
+
+        if (!res.ok) {
+          log.textContent = `HTTP ${res.status}: ` + await res.text();
+          return;
+        }
+
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let replyText = "";
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          const chunk = decoder.decode(value, { stream: true });
+          for (const block of chunk.split("\n\n")) {
+            if (!block.trim()) continue;
+            const lines = block.split("\n");
+            const eventLine = lines.find((l) => l.startsWith("event:"));
+            const dataLine = lines.find((l) => l.startsWith("data:"));
+            if (!eventLine || !dataLine) continue;
+            const evt = eventLine.replace("event:", "").trim();
+            const payload = JSON.parse(dataLine.replace("data:", "").trim());
+            if (evt === "token") {
+              replyText += payload.text;
+              log.textContent = log.textContent.replace(/\n\[REPLY\] [\s\S]*$/, "") + `\n[REPLY] ${replyText}`;
+            } else {
+              log.textContent += `[${evt.toUpperCase()}] ${JSON.stringify(payload)}\n`;
+            }
+          }
+        }
+      } catch (err) {
+        log.textContent += `\n[SAFE ERROR] ${err.message}`;
+      }
+    }
+
+    loadErpStatus();
+  </script>
+</body>
+</html>

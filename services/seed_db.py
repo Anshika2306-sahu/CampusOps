@@ -22,6 +22,7 @@ DEFAULT_ROLES = [
 DEFAULT_USERS = [
     {"username": "hod", "password": "admin123", "role_name": "HOD"},
     {"username": "student", "password": "std123", "role_name": "STUDENT"},
+    {"username": "2024kuec2072", "password": "kuec2072", "role_name": "STUDENT"},
 ]
 
 

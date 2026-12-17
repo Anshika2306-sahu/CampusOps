@@ -41,4 +41,3 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
         PBKDF2_ITERATIONS,
     )
     return hmac.compare_digest(dk.hex(), stored_hash)
-
