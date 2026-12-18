@@ -15,6 +15,7 @@ try:
     import models.db_models  # noqa: F401
     import models.db_chat    # noqa: F401
     import models.audit      # noqa: F401
+    import models.resilience # noqa: F401
     from models.db_models import User
     from models.identity import ChatRequest, ChatResponse, AccessLevel
     from services.rbac import verify_hierarchical_permission
@@ -39,6 +40,7 @@ except ImportError:
     import campusops.models.db_models  # noqa: F401
     import campusops.models.db_chat    # noqa: F401
     import campusops.models.audit      # noqa: F401
+    import campusops.models.resilience # noqa: F401
     from campusops.models.db_models import User
     from campusops.models.identity import ChatRequest, ChatResponse, AccessLevel
     from campusops.services.rbac import verify_hierarchical_permission
