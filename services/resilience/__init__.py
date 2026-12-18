@@ -1,3 +1,12 @@
+from .circuit_breaker import (
+    CircuitExecutionResult,
+    CircuitOpenError,
+    CircuitSnapshot,
+    CircuitState,
+    SemanticCircuitBreaker,
+    SemanticValidationError,
+    llm_circuit_breaker,
+)
 from .db_synchronization import (
     DEFAULT_BASE_BACKOFF_SECONDS,
     DEFAULT_MAX_BACKOFF_SECONDS,
@@ -24,6 +33,10 @@ from .idempotency import (
 )
 
 __all__ = [
+    "CircuitExecutionResult",
+    "CircuitOpenError",
+    "CircuitSnapshot",
+    "CircuitState",
     "DEFAULT_BASE_BACKOFF_SECONDS",
     "DEFAULT_IDEMPOTENCY_TTL_SECONDS",
     "DEFAULT_MAX_BACKOFF_SECONDS",
@@ -36,13 +49,15 @@ __all__ = [
     "MissingIdempotencyKeyError",
     "OutboxDispatchResult",
     "OutboxRelay",
+    "SemanticCircuitBreaker",
+    "SemanticValidationError",
     "build_deterministic_key",
     "compute_request_hash",
     "enqueue_outbox_event",
     "idempotency_manager",
     "idempotent_tool",
+    "llm_circuit_breaker",
     "outbox_relay",
     "run_idempotent_http",
     "run_outbox_worker_once",
 ]
-

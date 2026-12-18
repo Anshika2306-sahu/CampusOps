@@ -123,7 +123,11 @@ async def update_facts_background(session_id: str, user_message: str, ai_respons
     """
     if not redis_client or not ai_response:
         return
-    if ai_response.startswith("AI Generation Error:") or ai_response.startswith("Guardrail Block:"):
+    if (
+        ai_response.startswith("AI Generation Error:")
+        or ai_response.startswith("[CampusOps Safe Mode]")
+        or ai_response.startswith("Guardrail Block:")
+    ):
         return
 
     try:
@@ -145,7 +149,11 @@ async def update_facts_background(session_id: str, user_message: str, ai_respons
 
         updated_facts = await get_gemini_response(extraction_prompt)
 
-        if updated_facts and not updated_facts.startswith("AI Generation Error:"):
+        if (
+            updated_facts
+            and not updated_facts.startswith("AI Generation Error:")
+            and not updated_facts.startswith("[CampusOps Safe Mode]")
+        ):
             clean_facts = updated_facts.strip()
             if clean_facts and clean_facts != "None":
                 redis_client.setex(facts_key, REDIS_TTL_SECONDS, clean_facts[:1000])

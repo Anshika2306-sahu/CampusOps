@@ -109,3 +109,44 @@ class SagaExecution(Base):
             f"<SagaExecution(saga_id={self.saga_id!r}, saga_type={self.saga_type!r}, "
             f"status={self.status!r}, current_step={self.current_step!r})>"
         )
+
+
+class ApprovalRequest(Base):
+    """
+    HITL Approval & Undo Tracking (`approval_requests`).
+    - Tier 2 (Reversible Write): executed immediately with a 5-min (300s) undo window.
+    - Tier 3 (Hard Approval): paused as `pending_approval` (24h expiry) until approved;
+      once approved and executed, carries a 10-min (600s) post-approval undo window.
+    """
+
+    __tablename__ = "approval_requests"
+    __table_args__ = {"extend_existing": True}
+
+    id = Column(
+        String(36),
+        primary_key=True,
+        default=lambda: str(uuid.uuid4()),
+        nullable=False,
+    )
+    session_id = Column(String(100), nullable=False, index=True)
+    user_id = Column(String(100), nullable=False, index=True)
+    action_type = Column(String(100), nullable=False, index=True)
+    action_params_json = Column(Text, nullable=False, default="{}")
+    risk_tier = Column(Integer, nullable=False)
+    status = Column(
+        String(30), nullable=False, index=True
+    )  # "pending_approval" | "executed" | "undone" | "rejected" | "expired"
+    approver_id = Column(String(100), nullable=True)
+    rejection_reason = Column(Text, nullable=True)
+    result_json = Column(Text, nullable=True)
+    undo_expires_at = Column(Float, nullable=True)
+    created_at = Column(Float, nullable=False)
+    approved_at = Column(Float, nullable=True)
+    undone_at = Column(Float, nullable=True)
+    expires_at = Column(Float, nullable=False, index=True)
+
+    def __repr__(self) -> str:
+        return (
+            f"<ApprovalRequest(id={self.id!r}, action_type={self.action_type!r}, "
+            f"risk_tier={self.risk_tier!r}, status={self.status!r})>"
+        )

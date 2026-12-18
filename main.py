@@ -77,21 +77,30 @@ seed_knowledge_base()
 
 app = FastAPI(title="CampusOps Gateway", version="0.5.0")
 
-try:
-    from api.v1.chat_stream import router as chat_stream_router
-except ImportError:
+if __package__ == "campusops":
     from campusops.api.v1.chat_stream import router as chat_stream_router
+    from campusops.api.v1.approvals import router as approvals_router
+else:
+    try:
+        from api.v1.chat_stream import router as chat_stream_router
+        from api.v1.approvals import router as approvals_router
+    except ImportError:
+        from campusops.api.v1.chat_stream import router as chat_stream_router
+        from campusops.api.v1.approvals import router as approvals_router
 
 try:
     from mcp_servers.student_erp.service import get_erp_public_info
+    import mcp_servers.student_erp.server  # noqa: F401 - registers HITL ERP write handlers
 except ImportError:
     import sys as _sys
     _root_dir = Path(__file__).resolve().parent.parent
     if str(_root_dir) not in _sys.path:
         _sys.path.insert(0, str(_root_dir))
     from mcp_servers.student_erp.service import get_erp_public_info
+    import mcp_servers.student_erp.server  # noqa: F401 - registers HITL ERP write handlers
 
 app.include_router(chat_stream_router)
+app.include_router(approvals_router)
 
 
 @app.get("/", response_class=HTMLResponse)

@@ -400,7 +400,7 @@ async def chat_stream_endpoint(
             )
 
             ai_reply = await get_gemini_response(prompt)
-            if ai_reply.startswith("AI Generation Error:"):
+            if ai_reply.startswith("AI Generation Error:") or ai_reply.startswith("[CampusOps Safe Mode]"):
                 ai_reply = _build_offline_fallback_reply(erp_result, retrieved_chunks, erp_info)
 
             stream_reply = presidio_vault.deanonymize(
